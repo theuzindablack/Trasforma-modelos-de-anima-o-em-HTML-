@@ -1,0 +1,1207 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
+  <title>3D Touch + Exportar HTML com Animação e Textura</title>
+  <style>
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+    html, body {
+      width: 100%;
+      height: 100%;
+      background: #09090b;
+      color: #f4f4f5;
+      font-family: system-ui, -apple-system, sans-serif;
+      overflow: hidden;
+      user-select: none;
+    }
+    .app {
+      display: grid;
+      grid-template-rows: 52px 1fr;
+      width: 100%;
+      height: 100%;
+    }
+    .top {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      padding: 0 10px;
+      background: #111115;
+      border-bottom: 1px solid #27272a;
+      overflow-x: auto;
+    }
+    .title {
+      font-size: 13px;
+      font-weight: 700;
+      white-space: nowrap;
+    }
+    .btns {
+      display: flex;
+      gap: 8px;
+      flex-shrink: 0;
+    }
+    .btn, label.btn {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      height: 34px;
+      padding: 0 12px;
+      border-radius: 6px;
+      border: 1px solid #3f3f46;
+      background: #18181d;
+      color: #f4f4f5;
+      font-size: 12px;
+      font-weight: 600;
+      cursor: pointer;
+      white-space: nowrap;
+    }
+    .btn.primary, label.btn.primary {
+      background: #ffffff;
+      color: #09090b;
+      border-color: #ffffff;
+    }
+    input[type="file"] { display: none; }
+    .area {
+      position: relative;
+      width: 100%;
+      height: 100%;
+      overflow: hidden;
+    }
+    #glcanvas {
+      display: block;
+      width: 100%;
+      height: 100%;
+      background: #0b0b0f;
+      touch-action: none;
+    }
+    .logbox {
+      position: absolute;
+      left: 10px;
+      right: 10px;
+      bottom: 10px;
+      max-height: 100px;
+      overflow-y: auto;
+      background: rgba(15, 15, 20, 0.95);
+      border: 1px solid #32323c;
+      border-radius: 8px;
+      padding: 8px 10px;
+      font-size: 12px;
+      line-height: 1.45;
+      z-index: 20;
+    }
+    .log-err { color: #fca5a5; }
+    .log-ok { color: #86efac; }
+    .hud-top {
+      position: absolute;
+      top: 10px;
+      left: 10px;
+      right: 10px;
+      z-index: 20;
+      display: flex;
+      flex-wrap: wrap;
+      gap: 8px;
+      pointer-events: none;
+    }
+    .pill {
+      pointer-events: auto;
+      display: none;
+      align-items: center;
+      gap: 8px;
+      background: rgba(15, 15, 20, 0.95);
+      border: 1px solid #3f3f46;
+      padding: 6px 10px;
+      border-radius: 7px;
+      font-size: 12px;
+    }
+    .pill select, .pill button {
+      background: #27272a;
+      color: #fff;
+      border: 1px solid #52525b;
+      border-radius: 5px;
+      padding: 4px 8px;
+      font-size: 12px;
+      cursor: pointer;
+    }
+  </style>
+</head>
+<body>
+  <div class="app">
+    <div class="top">
+      <div class="title">3D TOUCH + HTML ANIMADO</div>
+      <div class="btns">
+        <label class="btn primary" for="file-input">Modelo / ZIP</label>
+        <input id="file-input" type="file" multiple />
+        <button class="btn" id="btn-export" type="button">Baixar .HTML</button>
+        <button class="btn" id="btn-demo" type="button">Demo Animada</button>
+      </div>
+    </div>
+
+    <div class="area" id="area">
+      <canvas id="glcanvas"></canvas>
+
+      <div class="hud-top">
+        <div class="pill" id="zip-pick">
+          <span>No ZIP:</span>
+          <select id="zip-select"></select>
+        </div>
+
+        <div class="pill" id="anim-bar">
+          <button type="button" id="btn-play">Pausar</button>
+          <span>Clipe:</span>
+          <select id="anim-select"></select>
+        </div>
+      </div>
+
+      <div class="logbox" id="logbox">
+        <div>1 dedo: girar · 2 dedos (pinça): zoom · 2 dedos (arrastar): mover pros lados.</div>
+      </div>
+    </div>
+  </div>
+
+  <script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js"></script>
+  <script src="https://cdn.jsdelivr.net/npm/jszip@3.10.1/dist/jszip.min.js"></script>
+
+  <script>
+    const logbox = document.getElementById('logbox');
+    const fileInput = document.getElementById('file-input');
+    const area = document.getElementById('area');
+    const canvas = document.getElementById('glcanvas');
+    const zipPick = document.getElementById('zip-pick');
+    const zipSelect = document.getElementById('zip-select');
+    const animBar = document.getElementById('anim-bar');
+    const animSelect = document.getElementById('anim-select');
+    const btnPlay = document.getElementById('btn-play');
+
+    function writeLog(text, type = '') {
+      const div = document.createElement('div');
+      if (type === 'err') div.className = 'log-err';
+      if (type === 'ok') div.className = 'log-ok';
+      div.textContent = `[${new Date().toLocaleTimeString()}] ${text}`;
+      logbox.appendChild(div);
+      logbox.scrollTop = logbox.scrollHeight;
+    }
+
+    window.addEventListener('error', (ev) => writeLog(`Erro JS: ${ev.message || ev.error}`, 'err'));
+    window.addEventListener('unhandledrejection', (ev) => writeLog(`Erro assíncrono: ${ev.reason?.message || ev.reason}`, 'err'));
+
+    const scene = new THREE.Scene();
+    scene.background = new THREE.Color(0x0b0b0f);
+
+    const camera = new THREE.PerspectiveCamera(
+      45,
+      Math.max(1, area.clientWidth) / Math.max(1, area.clientHeight),
+      0.01,
+      5000
+    );
+
+    const renderer = new THREE.WebGLRenderer({ canvas: canvas, antialias: true });
+    renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
+    renderer.setSize(Math.max(1, area.clientWidth), Math.max(1, area.clientHeight));
+    renderer.outputEncoding = THREE.sRGBEncoding;
+
+    scene.add(new THREE.AmbientLight(0xffffff, 1.05));
+    const dir = new THREE.DirectionalLight(0xffffff, 1.35);
+    dir.position.set(15, 25, 15);
+    scene.add(dir);
+
+    const grid = new THREE.GridHelper(24, 24, 0x3f3f46, 0x1e1e24);
+    scene.add(grid);
+
+    const modelGroup = new THREE.Group();
+    scene.add(modelGroup);
+
+    const target = new THREE.Vector3(0, 0, 0);
+    let rotY = 0.65;
+    let rotX = 0.42;
+    let zoomDist = 14;
+
+    function applyCameraTransform() {
+      const cosX = Math.cos(rotX);
+      const offset = new THREE.Vector3(
+        zoomDist * cosX * Math.sin(rotY),
+        zoomDist * Math.sin(rotX),
+        zoomDist * cosX * Math.cos(rotY)
+      );
+      camera.position.copy(target).add(offset);
+      camera.lookAt(target);
+    }
+
+    function panCamera(dxPx, dyPx) {
+      const forward = new THREE.Vector3().subVectors(target, camera.position).normalize();
+      const right = new THREE.Vector3().crossVectors(forward, camera.up).normalize();
+      const up = new THREE.Vector3().crossVectors(right, forward).normalize();
+      const scale = zoomDist * 0.0018;
+      target.addScaledVector(right, -dxPx * scale);
+      target.addScaledVector(up, dyPx * scale);
+      applyCameraTransform();
+    }
+
+    const activePointers = new Map();
+    let lastSinglePos = null;
+    let lastTwoMid = null;
+    let lastPinchDist = null;
+    let rightMouseDragging = false;
+    let lastMousePos = null;
+
+    function getTwoFingerMetrics() {
+      const pts = Array.from(activePointers.values());
+      if (pts.length < 2) return null;
+      const [a, b] = pts;
+      return {
+        dist: Math.hypot(b.x - a.x, b.y - a.y),
+        midX: (a.x + b.x) * 0.5,
+        midY: (a.y + b.y) * 0.5
+      };
+    }
+
+    canvas.addEventListener('pointerdown', (e) => {
+      canvas.setPointerCapture(e.pointerId);
+      activePointers.set(e.pointerId, { x: e.clientX, y: e.clientY });
+      if (e.pointerType === 'mouse' && e.button === 2) {
+        rightMouseDragging = true;
+        lastMousePos = { x: e.clientX, y: e.clientY };
+        return;
+      }
+      if (activePointers.size === 1) {
+        lastSinglePos = { x: e.clientX, y: e.clientY };
+        lastTwoMid = null;
+        lastPinchDist = null;
+      } else if (activePointers.size >= 2) {
+        const m = getTwoFingerMetrics();
+        if (m) {
+          lastTwoMid = { x: m.midX, y: m.midY };
+          lastPinchDist = m.dist;
+        }
+        lastSinglePos = null;
+      }
+    });
+
+    canvas.addEventListener('pointermove', (e) => {
+      if (!activePointers.has(e.pointerId)) return;
+      activePointers.set(e.pointerId, { x: e.clientX, y: e.clientY });
+      if (rightMouseDragging && lastMousePos) {
+        panCamera(e.clientX - lastMousePos.x, e.clientY - lastMousePos.y);
+        lastMousePos = { x: e.clientX, y: e.clientY };
+        return;
+      }
+      if (activePointers.size === 1 && lastSinglePos) {
+        rotY -= (e.clientX - lastSinglePos.x) * 0.009;
+        rotX = Math.max(-1.45, Math.min(1.45, rotX + (e.clientY - lastSinglePos.y) * 0.009));
+        lastSinglePos = { x: e.clientX, y: e.clientY };
+        applyCameraTransform();
+      } else if (activePointers.size >= 2) {
+        const m = getTwoFingerMetrics();
+        if (!m) return;
+        if (lastPinchDist && m.dist > 1) {
+          zoomDist = Math.max(0.4, Math.min(4000, zoomDist * (lastPinchDist / m.dist)));
+        }
+        lastPinchDist = m.dist;
+        if (lastTwoMid) panCamera(m.midX - lastTwoMid.x, m.midY - lastTwoMid.y);
+        lastTwoMid = { x: m.midX, y: m.midY };
+      }
+    });
+
+    function releasePointer(e) {
+      activePointers.delete(e.pointerId);
+      if (e.button === 2) rightMouseDragging = false;
+      if (activePointers.size === 1) {
+        const only = Array.from(activePointers.values())[0];
+        lastSinglePos = { x: only.x, y: only.y };
+        lastTwoMid = null;
+        lastPinchDist = null;
+      } else if (activePointers.size === 0) {
+        lastSinglePos = lastTwoMid = lastPinchDist = null;
+      }
+    }
+
+    canvas.addEventListener('pointerup', releasePointer);
+    canvas.addEventListener('pointercancel', releasePointer);
+    canvas.addEventListener('contextmenu', (e) => e.preventDefault());
+    canvas.addEventListener('wheel', (e) => {
+      e.preventDefault();
+      zoomDist = Math.max(0.4, Math.min(4000, zoomDist * (e.deltaY > 0 ? 1.12 : 0.89)));
+      applyCameraTransform();
+    }, { passive: false });
+
+    let currentName = 'Demo_Animada';
+    let blobList = [];
+    let imageDataUrlsByName = new Map();
+
+    // Estado de animação
+    let mixer = null;
+    let currentClips = [];
+    let activeAction = null;
+    let isPlaying = true;
+    const clock = new THREE.Clock();
+
+    function clearUrls() {
+      for (const u of blobList) URL.revokeObjectURL(u);
+      blobList = [];
+      imageDataUrlsByName = new Map();
+    }
+
+    function blobToDataUrl(blob) {
+      return new Promise((resolve, reject) => {
+        const reader = new FileReader();
+        reader.onload = () => resolve(String(reader.result || ''));
+        reader.onerror = () => reject(new Error('Falha ao converter imagem para Base64.'));
+        reader.readAsDataURL(blob);
+      });
+    }
+
+    function clearSceneModel() {
+      if (mixer) {
+        mixer.stopAllAction();
+        mixer = null;
+      }
+      activeAction = null;
+      currentClips = [];
+      animSelect.innerHTML = '';
+      animBar.style.display = 'none';
+
+      while (modelGroup.children.length > 0) {
+        modelGroup.remove(modelGroup.children[0]);
+      }
+    }
+
+    function playClipIndex(idx) {
+      if (!mixer || !currentClips[idx]) return;
+      if (activeAction) activeAction.stop();
+      activeAction = mixer.clipAction(currentClips[idx]);
+      activeAction.reset().play();
+      activeAction.paused = !isPlaying;
+    }
+
+    btnPlay.addEventListener('click', () => {
+      isPlaying = !isPlaying;
+      btnPlay.textContent = isPlaying ? 'Pausar' : 'Play';
+      if (activeAction) activeAction.paused = !isPlaying;
+    });
+
+    animSelect.addEventListener('change', () => {
+      playClipIndex(Number(animSelect.value) || 0);
+    });
+
+    function showObject(obj, label, animations = []) {
+      clearSceneModel();
+      currentName = label;
+
+      obj.traverse((child) => {
+        if (child.isMesh && child.geometry) {
+          if (!child.geometry.attributes || !child.geometry.attributes.normal) {
+            child.geometry.computeVertexNormals();
+          }
+          const hasVertColor = Boolean(child.geometry.attributes.color);
+          const mats = Array.isArray(child.material) ? child.material : [child.material];
+          mats.forEach((m, idx) => {
+            if (!m) {
+              const fallback = new THREE.MeshStandardMaterial({
+                color: hasVertColor ? 0xffffff : 0xd4d4d8,
+                vertexColors: hasVertColor,
+                roughness: 0.4,
+                metalness: 0.3,
+                skinning: Boolean(child.isSkinnedMesh)
+              });
+              if (Array.isArray(child.material)) child.material[idx] = fallback;
+              else child.material = fallback;
+            } else {
+              if (hasVertColor && !m.vertexColors) m.vertexColors = true;
+              if (child.isSkinnedMesh) m.skinning = true;
+              m.needsUpdate = true;
+            }
+          });
+        }
+      });
+
+      // Centraliza sem quebrar a hierarquia interna do esqueleto/animação
+      const wrapper = new THREE.Group();
+      wrapper.name = '__ROOT_WRAPPER__';
+      wrapper.add(obj);
+
+      const b0 = new THREE.Box3().setFromObject(wrapper);
+      if (!b0.isEmpty()) {
+        const c = b0.getCenter(new THREE.Vector3());
+        obj.position.sub(c);
+        wrapper.updateMatrixWorld(true);
+        const b1 = new THREE.Box3().setFromObject(wrapper);
+        obj.position.y -= b1.min.y;
+      }
+
+      modelGroup.add(wrapper);
+      modelGroup.updateMatrixWorld(true);
+
+      const box = new THREE.Box3().setFromObject(modelGroup);
+      if (!box.isEmpty()) {
+        box.getCenter(target);
+        const size = box.getSize(new THREE.Vector3());
+        zoomDist = Math.max(size.x, size.y, size.z, 0.5) * 2.1;
+      } else {
+        target.set(0, 0, 0);
+        zoomDist = 14;
+      }
+
+      rotY = 0.65;
+      rotX = 0.42;
+      applyCameraTransform();
+
+      if (Array.isArray(animations) && animations.length > 0) {
+        currentClips = animations;
+        mixer = new THREE.AnimationMixer(obj);
+        isPlaying = true;
+        btnPlay.textContent = 'Pausar';
+
+        animations.forEach((clip, i) => {
+          const opt = document.createElement('option');
+          opt.value = String(i);
+          opt.textContent = clip.name || `Animação ${i + 1}`;
+          animSelect.appendChild(opt);
+        });
+
+        animBar.style.display = 'flex';
+        playClipIndex(0);
+        writeLog(`Carregado: "${label}" com ${animations.length} animação(ões).`, 'ok');
+      } else {
+        writeLog(`Carregado: "${label}" (modelo estático sem keyframes).`, 'ok');
+      }
+    }
+
+    function loadDemoAnimated() {
+      zipPick.style.display = 'none';
+      imageDataUrlsByName = new Map();
+
+      const texCanvas = document.createElement('canvas');
+      texCanvas.width = 256;
+      texCanvas.height = 256;
+      const ctx = texCanvas.getContext('2d');
+      ctx.fillStyle = '#2563eb';
+      ctx.fillRect(0, 0, 256, 256);
+      ctx.strokeStyle = '#93c5fd';
+      ctx.lineWidth = 4;
+      for (let i = 0; i <= 256; i += 32) {
+        ctx.beginPath(); ctx.moveTo(i, 0); ctx.lineTo(i, 256); ctx.stroke();
+        ctx.beginPath(); ctx.moveTo(0, i); ctx.lineTo(256, i); ctx.stroke();
+      }
+      ctx.fillStyle = '#ffffff';
+      ctx.font = 'bold 22px sans-serif';
+      ctx.fillText('HTML ANIMADO', 24, 136);
+
+      const demoDataUrl = texCanvas.toDataURL('image/png');
+      const tex = new THREE.TextureLoader().load(demoDataUrl);
+      tex.encoding = THREE.sRGBEncoding;
+
+      const mat = new THREE.MeshStandardMaterial({ map: tex, roughness: 0.35, metalness: 0.25 });
+      mat.userData.sourceDataUrl = demoDataUrl;
+
+      const root = new THREE.Group();
+      root.name = 'DemoGroup';
+      const boxMesh = new THREE.Mesh(new THREE.BoxGeometry(3, 3, 3), mat);
+      boxMesh.name = 'CuboAnimado';
+      root.add(boxMesh);
+
+      // Keyframes reais (rotação + salto vertical) para testar a exportação
+      const times = [0, 1, 2];
+      const posTrack = new THREE.VectorKeyframeTrack('CuboAnimado.position', times, [
+        0, 1.5, 0,
+        0, 3.2, 0,
+        0, 1.5, 0
+      ]);
+      const q0 = new THREE.Quaternion().setFromEuler(new THREE.Euler(0, 0, 0));
+      const q1 = new THREE.Quaternion().setFromEuler(new THREE.Euler(0, Math.PI, 0.3));
+      const q2 = new THREE.Quaternion().setFromEuler(new THREE.Euler(0, Math.PI * 2, 0));
+      const rotTrack = new THREE.QuaternionKeyframeTrack('CuboAnimado.quaternion', times, [
+        q0.x, q0.y, q0.z, q0.w,
+        q1.x, q1.y, q1.z, q1.w,
+        q2.x, q2.y, q2.z, q2.w
+      ]);
+      const demoClip = new THREE.AnimationClip('Girar_e_Pular', 2, [posTrack, rotTrack]);
+
+      showObject(root, 'Demo_Animada', [demoClip]);
+    }
+
+    function extractTextureDataUrl(tex) {
+      if (!tex) return null;
+      if (tex.userData && tex.userData.sourceDataUrl) return tex.userData.sourceDataUrl;
+
+      const img = tex.image;
+      if (!img) return null;
+
+      if (typeof img.src === 'string' && img.src.startsWith('data:image/')) {
+        return img.src;
+      }
+
+      try {
+        const c = document.createElement('canvas');
+        const w = img.width || img.videoWidth || 0;
+        const h = img.height || img.videoHeight || 0;
+        if (!w || !h) return null;
+        c.width = w;
+        c.height = h;
+        const ctx = c.getContext('2d');
+        ctx.drawImage(img, 0, 0, w, h);
+        return c.toDataURL('image/png');
+      } catch (_) {
+        return null;
+      }
+    }
+
+    function parseMTLText(mtlText, assetMap) {
+      const mats = {};
+      let current = null;
+      for (const raw of mtlText.split(/\r?\n/)) {
+        const line = raw.trim();
+        if (!line || line.startsWith('#')) continue;
+        const parts = line.split(/\s+/);
+        const key = parts[0].toLowerCase();
+        if (key === 'newmtl') {
+          current = { color: new THREE.Color(0xd4d4d8), mapEntry: null };
+          mats[parts.slice(1).join(' ')] = current;
+        } else if (!current) {
+          continue;
+        } else if (key === 'kd' && parts.length >= 4) {
+          current.color = new THREE.Color(
+            Math.min(1, Math.max(0, parseFloat(parts[1]) || 0.8)),
+            Math.min(1, Math.max(0, parseFloat(parts[2]) || 0.8)),
+            Math.min(1, Math.max(0, parseFloat(parts[3]) || 0.8))
+          );
+        } else if (key === 'map_kd' && parts.length >= 2) {
+          const texName = parts[parts.length - 1].replace(/\\/g, '/').split('/').pop().toLowerCase();
+          if (assetMap && assetMap.has(texName)) {
+            current.mapEntry = assetMap.get(texName);
+          }
+        }
+      }
+
+      const built = {};
+      const loader = new THREE.TextureLoader();
+      for (const [name, info] of Object.entries(mats)) {
+        const opts = { color: info.color, roughness: 0.45, metalness: 0.25, side: THREE.DoubleSide };
+        let builtMat;
+        if (info.mapEntry && info.mapEntry.url) {
+          const t = loader.load(info.mapEntry.url);
+          t.encoding = THREE.sRGBEncoding;
+          if (info.mapEntry.dataUrl) t.userData.sourceDataUrl = info.mapEntry.dataUrl;
+          opts.map = t;
+          opts.color = 0xffffff;
+          builtMat = new THREE.MeshStandardMaterial(opts);
+          if (info.mapEntry.dataUrl) builtMat.userData.sourceDataUrl = info.mapEntry.dataUrl;
+        } else {
+          builtMat = new THREE.MeshStandardMaterial(opts);
+        }
+        built[name] = builtMat;
+      }
+      return built;
+    }
+
+    function parseOBJText(text, assetMap) {
+      const positions = [];
+      const uvs = [];
+      const outPos = [];
+      const outUv = [];
+      const defaultMat = new THREE.MeshStandardMaterial({ color: 0xd4d4d8, roughness: 0.4, metalness: 0.3, side: THREE.DoubleSide });
+      let activeMat = defaultMat;
+      let mtlLibrary = {};
+
+      for (const rawLine of text.split(/\r?\n/)) {
+        const line = rawLine.trim();
+        if (!line || line.startsWith('#')) continue;
+        const parts = line.split(/\s+/);
+        const cmd = parts[0];
+        if (cmd === 'v' && parts.length >= 4) {
+          positions.push([parseFloat(parts[1]), parseFloat(parts[2]), parseFloat(parts[3])]);
+        } else if (cmd === 'vt' && parts.length >= 3) {
+          uvs.push([parseFloat(parts[1]), parseFloat(parts[2])]);
+        } else if (cmd === 'mtllib' && parts.length >= 2 && assetMap) {
+          const mtlName = parts.slice(1).join(' ').replace(/\\/g, '/').split('/').pop().toLowerCase();
+          if (assetMap.has(mtlName) && assetMap.get(mtlName).text) {
+            mtlLibrary = parseMTLText(assetMap.get(mtlName).text, assetMap);
+          }
+        } else if (cmd === 'usemtl' && parts.length >= 2) {
+          const mName = parts.slice(1).join(' ');
+          if (mtlLibrary[mName]) activeMat = mtlLibrary[mName];
+        } else if (cmd === 'f' && parts.length >= 4) {
+          const verts = parts.slice(1).map((token) => {
+            const idxParts = token.split('/');
+            const vIdx = parseInt(idxParts[0], 10);
+            const vtIdx = idxParts[1] ? parseInt(idxParts[1], 10) : 0;
+            const resolvedV = vIdx < 0 ? positions.length + vIdx : vIdx - 1;
+            const resolvedVt = vtIdx < 0 ? uvs.length + vtIdx : vtIdx - 1;
+            return { p: positions[resolvedV] || [0, 0, 0], uv: uvs[resolvedVt] || [0, 0] };
+          });
+          for (let i = 1; i < verts.length - 1; i++) {
+            for (const tv of [verts[0], verts[i], verts[i + 1]]) {
+              outPos.push(tv.p[0], tv.p[1], tv.p[2]);
+              outUv.push(tv.uv[0], tv.uv[1]);
+            }
+          }
+        }
+      }
+
+      const geo = new THREE.BufferGeometry();
+      geo.setAttribute('position', new THREE.Float32BufferAttribute(outPos, 3));
+      geo.setAttribute('uv', new THREE.Float32BufferAttribute(outUv, 2));
+      geo.computeVertexNormals();
+      return new THREE.Mesh(geo, activeMat);
+    }
+
+    function parseSTLBuffer(arrayBuffer) {
+      const view = new DataView(arrayBuffer);
+      if (arrayBuffer.byteLength >= 84) {
+        const triCount = view.getUint32(80, true);
+        if (84 + triCount * 50 === arrayBuffer.byteLength) {
+          const pos = new Float32Array(triCount * 9);
+          const norm = new Float32Array(triCount * 9);
+          let offset = 84;
+          for (let i = 0; i < triCount; i++) {
+            const nx = view.getFloat32(offset, true);
+            const ny = view.getFloat32(offset + 4, true);
+            const nz = view.getFloat32(offset + 8, true);
+            offset += 12;
+            for (let v = 0; v < 3; v++) {
+              const idx = i * 9 + v * 3;
+              pos[idx] = view.getFloat32(offset, true);
+              pos[idx + 1] = view.getFloat32(offset + 4, true);
+              pos[idx + 2] = view.getFloat32(offset + 8, true);
+              norm[idx] = nx; norm[idx + 1] = ny; norm[idx + 2] = nz;
+              offset += 12;
+            }
+            offset += 2;
+          }
+          const geo = new THREE.BufferGeometry();
+          geo.setAttribute('position', new THREE.BufferAttribute(pos, 3));
+          geo.setAttribute('normal', new THREE.BufferAttribute(norm, 3));
+          return new THREE.Mesh(geo, new THREE.MeshStandardMaterial({ color: 0xd4d4d8, roughness: 0.4, metalness: 0.35 }));
+        }
+      }
+      const text = new TextDecoder().decode(arrayBuffer);
+      const outPos = [];
+      const re = /vertex\s+([+-]?\d*\.?\d+(?:[eE][+-]?\d+)?)\s+([+-]?\d*\.?\d+(?:[eE][+-]?\d+)?)\s+([+-]?\d*\.?\d+(?:[eE][+-]?\d+)?)/g;
+      let m;
+      while ((m = re.exec(text)) !== null) outPos.push(parseFloat(m[1]), parseFloat(m[2]), parseFloat(m[3]));
+      const geo = new THREE.BufferGeometry();
+      geo.setAttribute('position', new THREE.Float32BufferAttribute(outPos, 3));
+      geo.computeVertexNormals();
+      return new THREE.Mesh(geo, new THREE.MeshStandardMaterial({ color: 0xd4d4d8, roughness: 0.4, metalness: 0.35 }));
+    }
+
+    async function loadScriptOnce(src) {
+      if (window.__loadedScripts && window.__loadedScripts.has(src)) return;
+      window.__loadedScripts = window.__loadedScripts || new Set();
+      await new Promise((resolve, reject) => {
+        const s = document.createElement('script');
+        s.src = src;
+        s.onload = () => { window.__loadedScripts.add(src); resolve(); };
+        s.onerror = () => reject(new Error('Falha ao baixar script: ' + src));
+        document.head.appendChild(s);
+      });
+    }
+
+    async function processArrayBufferModel(buf, fileName, assetMap = null) {
+      const lower = fileName.toLowerCase();
+      if (lower.endsWith('.stl')) return showObject(parseSTLBuffer(buf), fileName, []);
+      if (lower.endsWith('.obj')) return showObject(parseOBJText(new TextDecoder().decode(buf), assetMap), fileName, []);
+      if (lower.endsWith('.glb') || lower.endsWith('.gltf')) {
+        if (!THREE.GLTFLoader) await loadScriptOnce('https://cdn.jsdelivr.net/npm/three@0.128.0/examples/js/loaders/GLTFLoader.js');
+        await new Promise((resolve, reject) => {
+          new THREE.GLTFLoader().parse(buf, '', (gltf) => {
+            showObject(gltf.scene, fileName, gltf.animations || []);
+            resolve();
+          }, reject);
+        });
+        return;
+      }
+      if (lower.endsWith('.fbx')) {
+        if (!window.fflate) await loadScriptOnce('https://cdn.jsdelivr.net/npm/fflate@0.8.2/umd/index.js');
+        if (!THREE.FBXLoader) await loadScriptOnce('https://cdn.jsdelivr.net/npm/three@0.128.0/examples/js/loaders/FBXLoader.js');
+        const fbxObj = new THREE.FBXLoader().parse(buf, '');
+        showObject(fbxObj, fileName, fbxObj.animations || []);
+        return;
+      }
+      throw new Error(`Formato não suportado: ${fileName}`);
+    }
+
+    async function handleZip(file) {
+      if (typeof JSZip === 'undefined') throw new Error('JSZip não carregou.');
+      clearUrls();
+      zipSelect.innerHTML = '';
+      const zip = await JSZip.loadAsync(file);
+      const assetMap = new Map();
+      const models = [];
+      const modelRegex = /\.(glb|gltf|obj|stl|fbx)$/i;
+      const imgRegex = /\.(png|jpe?g|webp)$/i;
+
+      const entries = Object.values(zip.files).filter((f) => !f.dir && !f.name.startsWith('__MACOSX/'));
+      for (const entry of entries) {
+        const base = entry.name.split('/').pop().toLowerCase();
+        if (imgRegex.test(base)) {
+          const blob = await entry.async('blob');
+          const u = URL.createObjectURL(blob);
+          const dataUrl = await blobToDataUrl(blob);
+          blobList.push(u);
+          imageDataUrlsByName.set(base, dataUrl);
+          assetMap.set(base, { base, url: u, dataUrl });
+        } else if (base.endsWith('.mtl')) {
+          assetMap.set(base, { base, text: await entry.async('string') });
+        }
+        if (modelRegex.test(base)) {
+          models.push({ base: entry.name.split('/').pop(), buf: await entry.async('arraybuffer') });
+        }
+      }
+
+      if (!models.length) {
+        zipPick.style.display = 'none';
+        throw new Error(`Nenhum modelo 3D encontrado dentro de "${file.name}".`);
+      }
+
+      zipPick.style.display = 'flex';
+      models.forEach((mod, idx) => {
+        const opt = document.createElement('option');
+        opt.value = String(idx);
+        opt.textContent = mod.base;
+        zipSelect.appendChild(opt);
+      });
+
+      await processArrayBufferModel(models[0].buf, `${file.name} / ${models[0].base}`, assetMap);
+      zipSelect.onchange = async () => {
+        const chosen = models[Number(zipSelect.value)] || models[0];
+        try {
+          await processArrayBufferModel(chosen.buf, `${file.name} / ${chosen.base}`, assetMap);
+        } catch (err) {
+          writeLog(err.message || String(err), 'err');
+        }
+      };
+    }
+
+    async function handleFiles(fileList) {
+      const files = Array.from(fileList || []);
+      if (!files.length) return;
+      const zipFile = files.find((f) => f.name.toLowerCase().endsWith('.zip'));
+      try {
+        if (zipFile) {
+          await handleZip(zipFile);
+          return;
+        }
+        zipPick.style.display = 'none';
+        clearUrls();
+        const assetMap = new Map();
+        for (const f of files) {
+          const lower = f.name.toLowerCase();
+          if (/\.(png|jpe?g|webp)$/i.test(lower)) {
+            const u = URL.createObjectURL(f);
+            const dataUrl = await blobToDataUrl(f);
+            blobList.push(u);
+            imageDataUrlsByName.set(lower, dataUrl);
+            assetMap.set(lower, { base: lower, url: u, dataUrl });
+          } else if (lower.endsWith('.mtl')) {
+            assetMap.set(lower, { base: lower, text: await f.text() });
+          }
+        }
+        const mainFile = files.find((f) => /\.(glb|gltf|obj|stl|fbx)$/i.test(f.name)) || files[0];
+        await processArrayBufferModel(await mainFile.arrayBuffer(), mainFile.name, assetMap);
+      } catch (err) {
+        writeLog(err?.message || String(err), 'err');
+      } finally {
+        fileInput.value = '';
+      }
+    }
+
+    // Serializa toda a hierarquia (Group, Bone, Mesh, SkinnedMesh), geometria, skinning, morphs e texturas
+    function serializeSceneTree(rootObj) {
+      const nodeList = [];
+      const nodeIndexMap = new Map();
+
+      rootObj.traverse((obj) => {
+        nodeIndexMap.set(obj, nodeList.length);
+        nodeList.push(obj);
+      });
+
+      const serializedNodes = nodeList.map((obj) => {
+        const base = {
+          type: obj.isSkinnedMesh ? 'SkinnedMesh' : (obj.isMesh ? 'Mesh' : (obj.isBone ? 'Bone' : 'Group')),
+          name: obj.name || '',
+          parentIdx: obj.parent && nodeIndexMap.has(obj.parent) ? nodeIndexMap.get(obj.parent) : -1,
+          pos: [obj.position.x, obj.position.y, obj.position.z],
+          quat: [obj.quaternion.x, obj.quaternion.y, obj.quaternion.z, obj.quaternion.w],
+          scale: [obj.scale.x, obj.scale.y, obj.scale.z]
+        };
+
+        if ((obj.isMesh || obj.isSkinnedMesh) && obj.geometry?.attributes?.position) {
+          const geo = obj.geometry;
+          const mat = Array.isArray(obj.material) ? obj.material[0] : obj.material;
+
+          let mapDataUrl =
+            mat?.userData?.sourceDataUrl ||
+            mat?.map?.userData?.sourceDataUrl ||
+            extractTextureDataUrl(mat?.map) ||
+            null;
+
+          if (!mapDataUrl && imageDataUrlsByName.size === 1) {
+            mapDataUrl = Array.from(imageDataUrlsByName.values())[0];
+          }
+
+          // Morph targets (shape keys)
+          let morphPos = null;
+          if (geo.morphAttributes && Array.isArray(geo.morphAttributes.position) && geo.morphAttributes.position.length > 0) {
+            morphPos = geo.morphAttributes.position.map((attr) =>
+              Array.from(attr.array).map((n) => Number(n.toFixed(4)))
+            );
+          }
+
+          base.geo = {
+            pos: Array.from(geo.attributes.position.array).map((n) => Number(n.toFixed(4))),
+            norm: geo.attributes.normal ? Array.from(geo.attributes.normal.array).map((n) => Number(n.toFixed(4))) : null,
+            uv: geo.attributes.uv ? Array.from(geo.attributes.uv.array).map((n) => Number(n.toFixed(4))) : null,
+            vColor: geo.attributes.color ? Array.from(geo.attributes.color.array).map((n) => Number(n.toFixed(4))) : null,
+            skinIndex: geo.attributes.skinIndex ? Array.from(geo.attributes.skinIndex.array) : null,
+            skinWeight: geo.attributes.skinWeight ? Array.from(geo.attributes.skinWeight.array).map((n) => Number(n.toFixed(4))) : null,
+            idx: geo.index ? Array.from(geo.index.array) : null,
+            morphPos,
+            morphTargetsRelative: Boolean(geo.morphTargetsRelative),
+            morphInfluences: obj.morphTargetInfluences ? Array.from(obj.morphTargetInfluences) : null
+          };
+
+          base.mat = {
+            color: mat?.color ? '#' + mat.color.getHexString() : '#d4d4d8',
+            mapDataUrl,
+            flipY: mat?.map ? Boolean(mat.map.flipY) : true,
+            roughness: typeof mat?.roughness === 'number' ? Number(mat.roughness.toFixed(2)) : 0.4,
+            metalness: typeof mat?.metalness === 'number' ? Number(mat.metalness.toFixed(2)) : 0.3,
+            skinning: Boolean(obj.isSkinnedMesh)
+          };
+
+          if (obj.isSkinnedMesh && obj.skeleton) {
+            base.skeleton = {
+              boneIndices: obj.skeleton.bones.map((b) => nodeIndexMap.has(b) ? nodeIndexMap.get(b) : -1),
+              boneInverses: obj.skeleton.boneInverses.map((m) => m.elements.map((n) => Number(n.toFixed(5)))),
+              bindMatrix: obj.bindMatrix.elements.map((n) => Number(n.toFixed(5)))
+            };
+          }
+        }
+
+        return base;
+      });
+
+      const serializedClips = currentClips.map((clip) => ({
+        name: clip.name || 'Animacao',
+        duration: clip.duration,
+        tracks: clip.tracks.map((t) => ({
+          type: t.ValueTypeName, // 'vector', 'quaternion', 'number', 'bool', 'string', 'color'
+          name: t.name,
+          times: Array.from(t.times).map((n) => Number(n.toFixed(5))),
+          values: Array.from(t.values).map((n) => typeof n === 'number' ? Number(n.toFixed(5)) : n)
+        }))
+      }));
+
+      return { nodes: serializedNodes, clips: serializedClips };
+    }
+
+    function exportToHtmlWithAnimations() {
+      const wrapper = modelGroup.children[0];
+      const targetObj = wrapper ? wrapper.children[0] : null;
+
+      if (!targetObj) {
+        writeLog('Sem modelo carregado para exportar.', 'err');
+        return;
+      }
+
+      // Garante pose neutra antes de serializar nós para o AnimationMixer não somar offset duplo
+      if (mixer) {
+        mixer.stopAllAction();
+      }
+
+      const payload = serializeSceneTree(targetObj);
+
+      // Restaura reprodução na tela
+      if (mixer && currentClips.length > 0) {
+        playClipIndex(Number(animSelect.value) || 0);
+      }
+
+      const safeName = currentName.replace(/[^a-zA-Z0-9_-]+/g, '_') || 'modelo_animado';
+      const json = JSON.stringify(payload).replace(/</g, '\\u003c');
+
+      const htmlOut = `<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
+  <title>${safeName}</title>
+  <style>
+    html, body { margin: 0; padding: 0; width: 100%; height: 100%; background: #09090b; overflow: hidden; font-family: system-ui, sans-serif; }
+    canvas { display: block; width: 100%; height: 100%; touch-action: none; }
+    .ctrl {
+      position: fixed; top: 10px; left: 10px; z-index: 10;
+      display: none; align-items: center; gap: 8px;
+      background: rgba(15, 15, 20, 0.9); border: 1px solid #3f3f46;
+      padding: 6px 10px; border-radius: 7px; color: #fff; font-size: 12px;
+    }
+    .ctrl button, .ctrl select {
+      background: #27272a; color: #fff; border: 1px solid #52525b;
+      border-radius: 5px; padding: 4px 8px; font-size: 12px; cursor: pointer;
+    }
+  </style>
+</head>
+<body>
+  <div class="ctrl" id="ctrl">
+    <button id="playBtn" type="button">Pausar</button>
+    <select id="clipSel"></select>
+  </div>
+  <canvas id="c"></canvas>
+  <script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js"><\/script>
+  <script>
+    const DATA = ${json};
+    const c = document.getElementById('c');
+    const scene = new THREE.Scene();
+    scene.background = new THREE.Color(0x0b0b0f);
+    const camera = new THREE.PerspectiveCamera(45, window.innerWidth / Math.max(1, window.innerHeight), 0.01, 5000);
+    const renderer = new THREE.WebGLRenderer({ canvas: c, antialias: true });
+    renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
+    renderer.setSize(window.innerWidth, window.innerHeight);
+    renderer.outputEncoding = THREE.sRGBEncoding;
+
+    scene.add(new THREE.AmbientLight(0xffffff, 1.05));
+    const d = new THREE.DirectionalLight(0xffffff, 1.35);
+    d.position.set(15, 25, 15);
+    scene.add(d);
+
+    const texLoader = new THREE.TextureLoader();
+    const builtNodes = [];
+
+    // 1. Cria todos os nós (Group, Bone, Mesh, SkinnedMesh)
+    for (const n of DATA.nodes) {
+      let obj;
+      if (n.type === 'Bone') {
+        obj = new THREE.Bone();
+      } else if ((n.type === 'Mesh' || n.type === 'SkinnedMesh') && n.geo) {
+        const geo = new THREE.BufferGeometry();
+        geo.setAttribute('position', new THREE.Float32BufferAttribute(n.geo.pos, 3));
+        if (n.geo.norm) geo.setAttribute('normal', new THREE.Float32BufferAttribute(n.geo.norm, 3));
+        if (n.geo.uv) geo.setAttribute('uv', new THREE.Float32BufferAttribute(n.geo.uv, 2));
+        if (n.geo.vColor) geo.setAttribute('color', new THREE.Float32BufferAttribute(n.geo.vColor, 3));
+        if (n.geo.skinIndex) geo.setAttribute('skinIndex', new THREE.Uint16BufferAttribute(n.geo.skinIndex, 4));
+        if (n.geo.skinWeight) geo.setAttribute('skinWeight', new THREE.Float32BufferAttribute(n.geo.skinWeight, 4));
+        if (n.geo.idx) geo.setIndex(n.geo.idx);
+        if (n.geo.morphPos) {
+          geo.morphAttributes.position = n.geo.morphPos.map((arr) => new THREE.Float32BufferAttribute(arr, 3));
+          geo.morphTargetsRelative = Boolean(n.geo.morphTargetsRelative);
+        }
+        if (!geo.attributes.normal) geo.computeVertexNormals();
+
+        const m = n.mat || {};
+        const matOpts = {
+          color: n.geo.vColor ? 0xffffff : (m.color || '#d4d4d8'),
+          vertexColors: Boolean(n.geo.vColor),
+          roughness: m.roughness ?? 0.4,
+          metalness: m.metalness ?? 0.3,
+          skinning: Boolean(m.skinning),
+          morphTargets: Boolean(n.geo.morphPos),
+          side: THREE.DoubleSide
+        };
+        if (m.mapDataUrl) {
+          const tex = texLoader.load(m.mapDataUrl);
+          tex.encoding = THREE.sRGBEncoding;
+          tex.flipY = m.flipY !== false;
+          matOpts.map = tex;
+          if (!n.geo.vColor) matOpts.color = 0xffffff;
+        }
+        const material = new THREE.MeshStandardMaterial(matOpts);
+        obj = n.type === 'SkinnedMesh' ? new THREE.SkinnedMesh(geo, material) : new THREE.Mesh(geo, material);
+        if (n.geo.morphInfluences) obj.morphTargetInfluences = n.geo.morphInfluences.slice();
+      } else {
+        obj = new THREE.Group();
+      }
+
+      obj.name = n.name || '';
+      obj.position.fromArray(n.pos);
+      obj.quaternion.fromArray(n.quat);
+      obj.scale.fromArray(n.scale);
+      builtNodes.push(obj);
+    }
+
+    // 2. Reconstrói hierarquia pai -> filho
+    let rootObj = builtNodes[0] || new THREE.Group();
+    for (let i = 0; i < DATA.nodes.length; i++) {
+      const pIdx = DATA.nodes[i].parentIdx;
+      if (pIdx >= 0 && builtNodes[pIdx]) {
+        builtNodes[pIdx].add(builtNodes[i]);
+      }
+    }
+
+    // 3. Vincula Skeletons dos SkinnedMeshes
+    for (let i = 0; i < DATA.nodes.length; i++) {
+      const n = DATA.nodes[i];
+      if (n.type === 'SkinnedMesh' && n.skeleton && builtNodes[i].isSkinnedMesh) {
+        const bones = n.skeleton.boneIndices.map((idx) => builtNodes[idx] || new THREE.Bone());
+        const inverses = n.skeleton.boneInverses.map((arr) => new THREE.Matrix4().fromArray(arr));
+        const skeleton = new THREE.Skeleton(bones, inverses);
+        const bindMat = new THREE.Matrix4().fromArray(n.skeleton.bindMatrix);
+        builtNodes[i].bind(skeleton, bindMat);
+      }
+    }
+
+    const wrapper = new THREE.Group();
+    wrapper.add(rootObj);
+    scene.add(wrapper);
+
+    // Centraliza câmera com base na bounding box inicial
+    wrapper.updateMatrixWorld(true);
+    const box = new THREE.Box3().setFromObject(wrapper);
+    const target = box.isEmpty() ? new THREE.Vector3() : box.getCenter(new THREE.Vector3());
+    const size = box.isEmpty() ? new THREE.Vector3(4, 4, 4) : box.getSize(new THREE.Vector3());
+    let zoomDist = Math.max(size.x, size.y, size.z, 0.5) * 2.2;
+    let rotY = 0.65, rotX = 0.42;
+
+    function updCam() {
+      const cosX = Math.cos(rotX);
+      camera.position.set(
+        target.x + zoomDist * cosX * Math.sin(rotY),
+        target.y + zoomDist * Math.sin(rotX),
+        target.z + zoomDist * cosX * Math.cos(rotY)
+      );
+      camera.lookAt(target);
+    }
+    updCam();
+
+    // 4. Reconstrói AnimationClips e inicia AnimationMixer
+    let mixer = null;
+    let currentAction = null;
+    let playing = true;
+
+    if (Array.isArray(DATA.clips) && DATA.clips.length > 0) {
+      const clips = DATA.clips.map((cData) => {
+        const tracks = cData.tracks.map((t) => {
+          if (t.type === 'quaternion') return new THREE.QuaternionKeyframeTrack(t.name, t.times, t.values);
+          if (t.type === 'vector') return new THREE.VectorKeyframeTrack(t.name, t.times, t.values);
+          if (t.type === 'number') return new THREE.NumberKeyframeTrack(t.name, t.times, t.values);
+          if (t.type === 'bool') return new THREE.BooleanKeyframeTrack(t.name, t.times, t.values);
+          if (t.type === 'color') return new THREE.ColorKeyframeTrack(t.name, t.times, t.values);
+          return new THREE.KeyframeTrack(t.name, t.times, t.values);
+        });
+        return new THREE.AnimationClip(cData.name, cData.duration, tracks);
+      });
+
+      mixer = new THREE.AnimationMixer(rootObj);
+      const ctrl = document.getElementById('ctrl');
+      const clipSel = document.getElementById('clipSel');
+      const playBtn = document.getElementById('playBtn');
+      ctrl.style.display = 'flex';
+
+      clips.forEach((clip, idx) => {
+        const opt = document.createElement('option');
+        opt.value = String(idx);
+        opt.textContent = clip.name || ('Animacao ' + (idx + 1));
+        clipSel.appendChild(opt);
+      });
+
+      function setClip(idx) {
+        if (currentAction) currentAction.stop();
+        currentAction = mixer.clipAction(clips[idx]);
+        currentAction.reset().play();
+        currentAction.paused = !playing;
+      }
+
+      setClip(0);
+      clipSel.addEventListener('change', () => setClip(Number(clipSel.value) || 0));
+      playBtn.addEventListener('click', () => {
+        playing = !playing;
+        playBtn.textContent = playing ? 'Pausar' : 'Play';
+        if (currentAction) currentAction.paused = !playing;
+      });
+    }
+
+    // Controles touch / mouse
+    const ptrs = new Map();
+    let p1 = null, p2Mid = null, p2Dist = null;
+    function m2() {
+      const arr = Array.from(ptrs.values());
+      if (arr.length < 2) return null;
+      return { dist: Math.hypot(arr[1].x - arr[0].x, arr[1].y - arr[0].y), mx: (arr[0].x + arr[1].x) * 0.5, my: (arr[0].y + arr[1].y) * 0.5 };
+    }
+    c.addEventListener('pointerdown', (e) => {
+      c.setPointerCapture(e.pointerId);
+      ptrs.set(e.pointerId, { x: e.clientX, y: e.clientY });
+      if (ptrs.size === 1) { p1 = { x: e.clientX, y: e.clientY }; p2Mid = null; p2Dist = null; }
+      else { const m = m2(); if (m) { p2Mid = { x: m.mx, y: m.my }; p2Dist = m.dist; } p1 = null; }
+    });
+    c.addEventListener('pointermove', (e) => {
+      if (!ptrs.has(e.pointerId)) return;
+      ptrs.set(e.pointerId, { x: e.clientX, y: e.clientY });
+      if (ptrs.size === 1 && p1) {
+        rotY -= (e.clientX - p1.x) * 0.009;
+        rotX = Math.max(-1.45, Math.min(1.45, rotX + (e.clientY - p1.y) * 0.009));
+        p1 = { x: e.clientX, y: e.clientY };
+        updCam();
+      } else if (ptrs.size >= 2) {
+        const m = m2(); if (!m) return;
+        if (p2Dist && m.dist > 1) zoomDist = Math.max(0.4, Math.min(4000, zoomDist * (p2Dist / m.dist)));
+        p2Dist = m.dist;
+        if (p2Mid) {
+          const fwd = new THREE.Vector3().subVectors(target, camera.position).normalize();
+          const rgt = new THREE.Vector3().crossVectors(fwd, camera.up).normalize();
+          const up = new THREE.Vector3().crossVectors(rgt, fwd).normalize();
+          const sc = zoomDist * 0.0018;
+          target.addScaledVector(rgt, -(m.mx - p2Mid.x) * sc);
+          target.addScaledVector(up, (m.my - p2Mid.y) * sc);
+        }
+        p2Mid = { x: m.mx, y: m.my };
+        updCam();
+      }
+    });
+    const endP = (e) => { ptrs.delete(e.pointerId); if (ptrs.size === 1) { const o = Array.from(ptrs.values())[0]; p1 = { x: o.x, y: o.y }; p2Mid = null; p2Dist = null; } else if (!ptrs.size) { p1 = p2Mid = p2Dist = null; } };
+    c.addEventListener('pointerup', endP);
+    c.addEventListener('pointercancel', endP);
+    c.addEventListener('wheel', (e) => { e.preventDefault(); zoomDist = Math.max(0.4, Math.min(4000, zoomDist * (e.deltaY > 0 ? 1.12 : 0.89))); updCam(); }, { passive: false });
+
+    window.addEventListener('resize', () => { camera.aspect = window.innerWidth / Math.max(1, window.innerHeight); camera.updateProjectionMatrix(); renderer.setSize(window.innerWidth, window.innerHeight); });
+
+    const clk = new THREE.Clock();
+    (function anim() {
+      requestAnimationFrame(anim);
+      const dt = clk.getDelta();
+      if (mixer) mixer.update(dt);
+      renderer.render(scene, camera);
+    })();
+  <\/script>
+</body>
+</html>`;
+
+      const blob = new Blob([htmlOut], { type: 'text/html;charset=utf-8' });
+      const u = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = u;
+      a.download = `${safeName}.html`;
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      setTimeout(() => URL.revokeObjectURL(u), 1500);
+      writeLog(`HTML baixado com ${payload.clips.length} animação(ões): ${safeName}.html (${Math.round(blob.size / 1024)} KB)`, 'ok');
+    }
+
+    fileInput.addEventListener('change', (e) => handleFiles(e.target.files));
+    document.getElementById('btn-demo').addEventListener('click', loadDemoAnimated);
+    document.getElementById('btn-export').addEventListener('click', exportToHtmlWithAnimations);
+
+    area.addEventListener('dragover', (e) => e.preventDefault());
+    area.addEventListener('drop', (e) => {
+      e.preventDefault();
+      if (e.dataTransfer?.files?.length) handleFiles(e.dataTransfer.files);
+    });
+
+    window.addEventListener('resize', () => {
+      const w = Math.max(1, area.clientWidth);
+      const h = Math.max(1, area.clientHeight);
+      camera.aspect = w / h;
+      camera.updateProjectionMatrix();
+      renderer.setSize(w, h);
+    });
+
+    loadDemoAnimated();
+
+    (function renderLoop() {
+      requestAnimationFrame(renderLoop);
+      const dt = clock.getDelta();
+      if (mixer) mixer.update(dt);
+      renderer.render(scene, camera);
+    })();
+  </script>
+</body>
+</html>
